@@ -14,11 +14,19 @@ import sys
 import time
 import signal
 import subprocess
+import json
+import os
+import shutil
 import requests
 from pathlib import Path
+from urllib.parse import urlparse
+
+from app.core.config import QDRANT_URL
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 PYTHON_EXE = sys.executable  # 获取当前虚拟环境的 Python 解释器绝对路径
+QDRANT_CONTAINER_NAME = os.getenv("QDRANT_CONTAINER_NAME", "seaecho-qdrant")
+QDRANT_IMAGE = os.getenv("QDRANT_IMAGE", "docker.io/qdrant/qdrant:latest")
 
 
 class ServiceManager:
@@ -38,6 +46,77 @@ class ServiceManager:
                 shell=True,
             )
         time.sleep(1)
+
+    @staticmethod
+    def _is_local_qdrant() -> bool:
+        """只有本机 Qdrant 需要由编排脚本负责启动。"""
+        if not QDRANT_URL:
+            return True
+        return urlparse(QDRANT_URL).hostname in {"localhost", "127.0.0.1", "::1"}
+
+    @staticmethod
+    def _podman_run(*args, check=True):
+        podman = shutil.which("podman")
+        if not podman:
+            raise RuntimeError("未找到 podman 命令，请先安装 Podman Desktop")
+        return subprocess.run(
+            [podman, *args],
+            cwd=str(PROJECT_ROOT),
+            text=True,
+            capture_output=True,
+            check=check,
+        )
+
+    def ensure_qdrant(self, timeout: int = 45) -> bool:
+        """启动 Podman machine 与 Qdrant 容器，并等待 6333 端口可用。"""
+        if not self._is_local_qdrant():
+            return True
+
+        print("🗄️ [0/3] 正在检查并启动 Podman/Qdrant 服务...")
+        try:
+            # macOS 上 Podman 通过 machine 提供 Linux 虚拟机；Linux 上 info 已足够。
+            info = self._podman_run("info", check=False)
+            if info.returncode != 0:
+                machines = self._podman_run("machine", "list", "--format", "json", check=False)
+                machine_rows = json.loads(machines.stdout or "[]") if machines.returncode == 0 else []
+                if not machine_rows:
+                    self._podman_run("machine", "init")
+                self._podman_run("machine", "start")
+
+            inspect = self._podman_run(
+                "inspect", "--format", "{{.State.Status}}", QDRANT_CONTAINER_NAME, check=False
+            )
+            if inspect.returncode != 0:
+                # Podman 的 bind mount 要求宿主机目录先存在，否则会在
+                # statfs 阶段直接失败。目录放在项目内，便于本地持久化。
+                qdrant_storage = PROJECT_ROOT / ".qdrant_server"
+                qdrant_storage.mkdir(parents=True, exist_ok=True)
+                self._podman_run(
+                    "run", "-d", "--name", QDRANT_CONTAINER_NAME,
+                    "-p", "6333:6333",
+                    "-v", f"{qdrant_storage}:/qdrant/storage",
+                    QDRANT_IMAGE,
+                )
+            elif inspect.stdout.strip() != "running":
+                self._podman_run("start", QDRANT_CONTAINER_NAME)
+        except (OSError, subprocess.CalledProcessError, ValueError, RuntimeError) as exc:
+            details = getattr(exc, "stderr", "") or str(exc)
+            print(f"❌ Podman/Qdrant 启动失败: {details.strip()}")
+            print("   请检查 Podman machine、Qdrant 镜像以及 6333 端口占用情况。")
+            return False
+
+        started = time.time()
+        while time.time() - started < timeout:
+            try:
+                response = requests.get("http://localhost:6333/readyz", timeout=1.5)
+                if response.status_code == 200:
+                    print("✅ Qdrant 已就绪！")
+                    return True
+            except requests.exceptions.RequestException:
+                pass
+            time.sleep(1)
+        print(f"❌ Qdrant 在 {timeout} 秒内未就绪，请检查容器 {QDRANT_CONTAINER_NAME} 日志。")
+        return False
 
     def start_backend(self):
         """启动 FastAPI 后端进程 (显式单进程，不带 --reload，杜绝双份日志)"""
@@ -61,6 +140,11 @@ class ServiceManager:
         print(f"🔍 [2/3] 正在探测后端健康状态 (超时阈值: {timeout}s)...")
         start_time = time.time()
         while time.time() - start_time < timeout:
+            # 后端如果在导入阶段退出（例如外部依赖未启动），无需继续空等。
+            if self.backend_proc is not None and self.backend_proc.poll() is not None:
+                code = self.backend_proc.returncode
+                print(f"❌ 后端进程已提前退出 (退出码: {code})，请查看上方后端日志。")
+                return False
             try:
                 res = requests.get("http://localhost:8000/health", timeout=1.5)
                 if res.status_code == 200:
@@ -90,11 +174,38 @@ class ServiceManager:
                 str(web_ui_path),
                 "--server.port",
                 "8501",
+                "--server.address",
+                "127.0.0.1",
                 "--server.headless",
+                "true",
+                # 首次启动时不要在终端询问使用统计邮箱，避免前端进程
+                # 卡在 Email: 提示，导致 8501 端口尚未开始监听。
+                "--browser.gatherUsageStats",
                 "false",
             ],
             cwd=str(PROJECT_ROOT),
+            stdin=subprocess.DEVNULL,
         )
+
+    def wait_for_frontend_ready(self, timeout: int = 30) -> bool:
+        """确认 Streamlit 已完成启动并开始监听 8501 端口。"""
+        print(f"🔍 [3/3] 正在探测前端健康状态 (超时阈值: {timeout}s)...")
+        started = time.time()
+        while time.time() - started < timeout:
+            if self.frontend_proc is not None and self.frontend_proc.poll() is not None:
+                code = self.frontend_proc.returncode
+                print(f"❌ Streamlit 进程已提前退出 (退出码: {code})，请检查上方前端日志。")
+                return False
+            try:
+                response = requests.get("http://127.0.0.1:8501/_stcore/health", timeout=1.5)
+                if response.status_code == 200:
+                    print("✅ 前端服务已就绪！")
+                    return True
+            except requests.exceptions.RequestException:
+                pass
+            time.sleep(1)
+        print("❌ Streamlit 前端在超时时间内未开始监听 8501 端口。")
+        return False
 
     def stop_all(self):
         """优雅清理关停所有子进程"""
@@ -130,10 +241,16 @@ class ServiceManager:
 
         try:
             self.clean_existing_ports()
+            if not self.ensure_qdrant():
+                self.stop_all()
+                return
             self.start_backend()
 
             if self.wait_for_backend_ready():
                 self.start_frontend()
+                if not self.wait_for_frontend_ready():
+                    self.stop_all()
+                    return
                 print("\n" + "=" * 62)
                 print("🎉 SeaEcho-Agent 全栈智能体系统已完整就绪！")
                 print("🌐 前端交互界面: http://localhost:8501")
