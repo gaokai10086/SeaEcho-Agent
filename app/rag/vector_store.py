@@ -186,6 +186,53 @@ class VectorStoreManager:
 
         return deleted_count
 
+    def has_sibling_sources(self, title: str, source_id: str, legacy_sources: Optional[List[str]] = None) -> bool:
+        """
+        判断同一标题下是否还存在【其他来源文档】的切片 🧭
+        用于“同名不同内容”文档共存场景 (如 pdf_<名称> 与 pdf_<名称>_<哈希>)：
+        此时若仍按标题级联清理，会误删同名的另一份文档，调用方应改用 delete_by_source_ids 精确清理
+
+        :param legacy_sources: 同一文档在离线扫描等历史路径下使用过的来源名 (如 book_<名称>)，
+                               这些属于同一份文档而非“另一份文档”，不计入同名冲突
+        """
+        try:
+            points, _ = self.client.scroll(
+                collection_name=self.collection_name,
+                scroll_filter=models.Filter(
+                    must=[models.FieldCondition(key="metadata.asset_title", match=models.MatchValue(value=title))],
+                    must_not=[
+                        models.FieldCondition(key="metadata.source", match=models.MatchValue(value=source))
+                        for source in [source_id, *(legacy_sources or [])]
+                    ],
+                ),
+                limit=1,
+                with_payload=False,
+            )
+            return len(points) > 0
+        except Exception as e:
+            logger.warning(f"⚠️ 检查同名文档切片时出错 (title={title}, source={source_id}): {e}")
+            return False
+
+    def delete_by_source_ids(self, source_ids: List[str]) -> int:
+        """按 metadata.source 精确删除切片 (不波及同标题的其他文档)"""
+        if not source_ids:
+            return 0
+        try:
+            self.client.delete(
+                collection_name=self.collection_name,
+                points_selector=models.Filter(
+                    should=[
+                        models.FieldCondition(key="metadata.source", match=models.MatchValue(value=source_id))
+                        for source_id in source_ids
+                    ]
+                ),
+            )
+            logger.info(f"🗑️ 已按来源精确清除切片: {source_ids}")
+            return len(source_ids)
+        except Exception as e:
+            logger.warning(f"⚠️ 按来源精确清理切片失败 ({source_ids}): {e}")
+            return 0
+
     def similarity_search_with_score(
             self, query: str, k: int = 4, filter_dict: Optional[Dict[str, Any]] = None
     ) -> List[tuple[Document, float]]:

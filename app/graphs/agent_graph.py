@@ -48,6 +48,9 @@ def get_dynamic_corpus_manifest() -> str:
             elif stem.startswith("book_"):
                 title = stem.replace("book_", "")
                 manifest_items.append(f"- 📖 经典书籍：《{title}》 (含章节与核心方法论)")
+            elif stem.startswith("pdf_"):
+                title = stem.replace("pdf_", "")
+                manifest_items.append(f"- 📄 PDF 文档：《{title}》 (支持按页码溯源)")
             else:
                 manifest_items.append(f"- 📑 知识文档：《{stem}》")
 

@@ -24,6 +24,7 @@ from app.core.logger import logger
 from app.core.tracker import TaskTracker
 from app.ingestion.base import BaseIngestor, IngestionDocument
 from app.ingestion.epub.ingestor import EPUBIngestor
+from app.ingestion.pdf.ingestor import PDFIngestor
 
 
 class IngestionPipeline:
@@ -57,9 +58,10 @@ class IngestionPipeline:
         # 挂载 EPUB 电子书解析器
         self.register_ingestor(EPUBIngestor())
 
+        # 挂载 PDF 文档解析器 (PyMuPDF，面向带有效文字层的原生文本型 PDF)
+        self.register_ingestor(PDFIngestor())
+
         # 🚀 未来扩展示例（只需两行，零侵入扩展）：
-        # from app.ingestion.pdf.ingestor import PDFIngestor
-        # self.register_ingestor(PDFIngestor())
         # from app.ingestion.asr.ingestor import ASRIngestor
         # self.register_ingestor(ASRIngestor())
 
@@ -82,7 +84,7 @@ class IngestionPipeline:
         # 🎯 门禁 2：插件就绪校验
         ingestor = self._registry.get(suffix)
         if not ingestor:
-            logger.warning(f"⚠️ 格式 [{suffix}] 已列入白名单，但尚未挂载对应解析插件 (如 ASR/PDF)，跳过文件: {file_path.name}")
+            logger.warning(f"⚠️ 格式 [{suffix}] 已列入白名单，但尚未挂载对应解析插件 (如 ASR)，跳过文件: {file_path.name}")
             return None
 
         logger.info(f"📥 正在调度插件 [{ingestor.__class__.__name__}] 解析: {file_path.name}")

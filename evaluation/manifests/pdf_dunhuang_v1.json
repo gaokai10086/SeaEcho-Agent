@@ -1,0 +1,208 @@
+{
+  "dataset_name": "pdf_dunhuang_v1",
+  "dataset_version": "1.0.0",
+  "dataset_file": "evaluation/datasets/pdf_dunhuang_v1.jsonl",
+  "dataset_sha256": "50d9a04b624446f83276a0e556973047ecb99ee1aee7a6b008c57154a4731c93",
+  "created_at": "2026-12-21",
+  "status": "draft_pending_human_review",
+  "freeze_policy": "全部 20 题经人工审核通过后方可标记为冻结版本并固定文件指纹；之后不得修改题目、答案、证据或难度，补充题目须创建新的数据集版本。",
+  "target_document": {
+    "file_name": "《我心归处是敦煌：樊锦诗自述》.pdf",
+    "title": "我心归处是敦煌：樊锦诗自述",
+    "source_id": "pdf_《我心归处是敦煌：樊锦诗自述》",
+    "source_type": "pdf",
+    "sha256": "f8d6701a07965554d47541fe7bb0d9d8760c6429f6a69877a50b05e8be747fca",
+    "page_count": 386,
+    "page_numbering": "PDF 物理页码，从 1 开始",
+    "author": "樊锦诗、顾春芳"
+  },
+  "construction_method": "原始 PDF 逐页通读 → 选取知识点 → 编写问题与标准答案 → 逐字摘录原文证据并标注物理页码 → 脚本回查原文核验。未参考任何检索系统的召回结果。",
+  "category_quota": {
+    "exact_keyword_retrieval": 5,
+    "semantic_retrieval": 5,
+    "document_section_retrieval": 3,
+    "multi_page_retrieval": 3,
+    "cross_chapter_synthesis": 2,
+    "unanswerable": 2
+  },
+  "category_counts": {
+    "exact_keyword_retrieval": 5,
+    "semantic_retrieval": 5,
+    "document_section_retrieval": 3,
+    "multi_page_retrieval": 3,
+    "cross_chapter_synthesis": 2,
+    "unanswerable": 2
+  },
+  "difficulty_counts": {
+    "easy": 3,
+    "medium": 13,
+    "hard": 4
+  },
+  "review_status_counts": {
+    "pending": 20
+  },
+  "evidence_count": 40,
+  "answerable_count": 18,
+  "document_outline": [
+    {
+      "title": "版权信息",
+      "page_start": 2,
+      "page_end": 2,
+      "gold_pages": []
+    },
+    {
+      "title": "目录",
+      "page_start": 3,
+      "page_end": 6,
+      "gold_pages": []
+    },
+    {
+      "title": "自序",
+      "page_start": 7,
+      "page_end": 9,
+      "gold_pages": []
+    },
+    {
+      "title": "第一章 人生的不确定性",
+      "page_start": 10,
+      "page_end": 23,
+      "gold_pages": []
+    },
+    {
+      "title": "第二章 神圣的大学",
+      "page_start": 24,
+      "page_end": 44,
+      "gold_pages": []
+    },
+    {
+      "title": "第三章 敦煌是我的宿命",
+      "page_start": 45,
+      "page_end": 58,
+      "gold_pages": [
+        54,
+        57
+      ]
+    },
+    {
+      "title": "第四章 千年莫高窟",
+      "page_start": 59,
+      "page_end": 78,
+      "gold_pages": [
+        62,
+        70,
+        73
+      ]
+    },
+    {
+      "title": "第五章 敦煌在中国，敦煌学在世界",
+      "page_start": 79,
+      "page_end": 107,
+      "gold_pages": [
+        85
+      ]
+    },
+    {
+      "title": "第六章 风雨飘摇的日子",
+      "page_start": 108,
+      "page_end": 128,
+      "gold_pages": [
+        120
+      ]
+    },
+    {
+      "title": "第七章 敦煌的女儿",
+      "page_start": 129,
+      "page_end": 164,
+      "gold_pages": [
+        153
+      ]
+    },
+    {
+      "title": "第八章 敦煌石窟艺术",
+      "page_start": 165,
+      "page_end": 200,
+      "gold_pages": [
+        170,
+        172,
+        185
+      ]
+    },
+    {
+      "title": "第九章 保护就是和时间赛跑",
+      "page_start": 201,
+      "page_end": 231,
+      "gold_pages": [
+        206,
+        207,
+        211,
+        212,
+        222
+      ]
+    },
+    {
+      "title": "第十章 永久保存，永续利用",
+      "page_start": 232,
+      "page_end": 274,
+      "gold_pages": [
+        263,
+        265,
+        272
+      ]
+    },
+    {
+      "title": "第十一章 春风化雨润心田",
+      "page_start": 275,
+      "page_end": 289,
+      "gold_pages": []
+    },
+    {
+      "title": "第十二章 四十年后终成卷",
+      "page_start": 290,
+      "page_end": 320,
+      "gold_pages": [
+        303,
+        309,
+        314,
+        316
+      ]
+    },
+    {
+      "title": "第十三章 莫高窟人和“莫高精神”",
+      "page_start": 321,
+      "page_end": 339,
+      "gold_pages": [
+        329
+      ]
+    },
+    {
+      "title": "樊锦诗年表",
+      "page_start": 340,
+      "page_end": 351,
+      "gold_pages": []
+    },
+    {
+      "title": "后记",
+      "page_start": 352,
+      "page_end": 365,
+      "gold_pages": []
+    },
+    {
+      "title": "彩插",
+      "page_start": 366,
+      "page_end": 381,
+      "gold_pages": []
+    },
+    {
+      "title": "注释",
+      "page_start": 382,
+      "page_end": 386,
+      "gold_pages": []
+    }
+  ],
+  "metric_notes": {
+    "relevance": "检索结果是否命中，依据召回 Chunk 的内容与其 page_start/page_end 元数据和金标原文证据判断，不依赖 Chunk ID。",
+    "multi_evidence": "多个重复 Chunk 命中同一证据时只计一次；金标证据召回率仅相对于本测试集标注的最小充分证据，不代表覆盖文档中所有相关知识。",
+    "unanswerable": "无答案题单独统计拒答准确率，不计入常规正样本 Recall 的分母。",
+    "parent_child": "父块扩展结果与子块召回结果分别评估。"
+  }
+}

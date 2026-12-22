@@ -82,14 +82,24 @@ class RAGPipeline:
             try:
                 # 1. 级联清理历史切片 (基于 source_id 和标题，保证入库幂等性)
                 clean_title = doc.title
-                possible_sources = [
-                    doc.source_id,
-                    clean_title,
-                    f"book_{clean_title}.md",
-                    f"podcast_{clean_title}.md",
-                    f"paper_{clean_title}.md",
-                ]
-                self.vector_manager.delete_by_source_files(possible_sources)
+                # 同一文档在离线扫描路径下使用过的来源名 (文件名前缀约定)；带哈希后缀的同名文档不拥有这些名称
+                legacy_sources = (
+                    [f"book_{clean_title}", f"podcast_{clean_title}", f"paper_{clean_title}"]
+                    if doc.source_id.endswith(clean_title) else []
+                )
+                if self.vector_manager.has_sibling_sources(clean_title, doc.source_id, legacy_sources):
+                    # 同名不同内容的文档共存时 (如 pdf_<名称> 与 pdf_<名称>_<哈希>)，按标题级联会误删另一份文档，
+                    # 此时只精确清理本文档自己的历史切片；其余情况维持原有标题级联清理 (EPUB 等行为不变)
+                    self.vector_manager.delete_by_source_ids([doc.source_id, *legacy_sources])
+                else:
+                    possible_sources = [
+                        doc.source_id,
+                        clean_title,
+                        f"book_{clean_title}.md",
+                        f"podcast_{clean_title}.md",
+                        f"paper_{clean_title}.md",
+                    ]
+                    self.vector_manager.delete_by_source_files(possible_sources)
 
                 # 2. 调用纯内存切分主入口
                 parent_doc, child_docs = self.splitter.split_ingestion_document(doc)

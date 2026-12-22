@@ -25,5 +25,8 @@ EbookLib>=0.18,<1
 paramiko>=3.4,<4
 tqdm>=4.66,<5
 
+# PDF document parsing (app/ingestion/pdf, text-layer PDFs only)
+pymupdf>=1.24,<2
+
 # ASR used by asr/asr_main.py on Apple Silicon
 mlx-whisper>=0.4; platform_system == "Darwin" and platform_machine == "arm64"

@@ -13,6 +13,7 @@ required = [
     "langchain_core", "langchain_openai", "langchain_google_genai",
     "langchain_community", "langchain_qdrant", "langchain_text_splitters",
     "langgraph", "qdrant_client", "bs4", "ebooklib", "paramiko", "tqdm",
+    "pymupdf",
 ]
 missing = [name for name in required if importlib.util.find_spec(name) is None]
 if missing:

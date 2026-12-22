@@ -10,8 +10,10 @@
 ================================================================================
 """
 
+import json
 import uuid
 import asyncio
+from datetime import datetime
 from pathlib import Path
 from typing import List, Dict, Any
 from fastapi import APIRouter, UploadFile, File, HTTPException, BackgroundTasks
@@ -19,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from app.core.config import (
     LOCAL_RAW_INPUTS,
+    LOCAL_INGESTION_RECORD_FILE,
     ALL_SUPPORTED_EXTENSIONS,
 )
 from app.core.logger import logger
@@ -33,6 +36,9 @@ rag_pipeline = RAGPipeline()
 # 🎯 全局任务状态账本 (内存轻量注册表)
 TASK_STATUS: Dict[str, Dict[str, Any]] = {}
 
+# 时间戳格式：与 TaskTracker 写入 updated_at 的格式保持一致，便于字符串比较
+_TASK_TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
+
 
 class SyncResponse(BaseModel):
     """知识库同步统一响应模型 📋"""
@@ -41,11 +47,39 @@ class SyncResponse(BaseModel):
     details: Dict[str, Any] = Field(default_factory=dict, description="详细统计指标")
 
 
+def _format_page_list(pages: List[Any]) -> str:
+    """把页码列表格式化为可读写法：[2, 3, 7] ➔ "2、3、7" """
+    return "、".join(str(p) for p in pages) if pages else "未知"
+
+
+def _resolve_failure_message(file_path: Path, started_at: str) -> str:
+    """
+    解析器未能产出 IngestionDocument 时，回查任务总账本中本次运行记录的失败原因 🔍
+    (IngestionPipeline.ingest_file 以返回 None 表示失败，具体原因由各解析插件写入总账本；
+     此处只读账本文件，不实例化 TaskTracker，避免其构造过程中的写回副作用)
+    """
+    try:
+        if Path(LOCAL_INGESTION_RECORD_FILE).is_file():
+            with open(LOCAL_INGESTION_RECORD_FILE, "r", encoding="utf-8") as f:
+                record = json.load(f).get(file_path.name)
+            if (
+                    isinstance(record, dict)
+                    and record.get("status") == "failed"
+                    and str(record.get("updated_at", "")) >= started_at
+                    and record.get("error_message")
+            ):
+                return f"解析失败: {record['error_message']}"
+    except Exception as e:
+        logger.warning(f"⚠️ 回查任务总账本失败原因时出错 ({file_path.name}): {e}")
+    return f"文件未能成功产出标准化文档资产（格式 {file_path.suffix.lower()} 可能尚未接入解析插件）"
+
+
 def _background_ingest_worker(task_id: str, file_path: Path):
     """
     在独立后台线程中执行的重型长耗时任务，全程记录任务状态
     """
     try:
+        started_at = datetime.now().strftime(_TASK_TIMESTAMP_FORMAT)
         TASK_STATUS[task_id]["status"] = "processing"
         logger.info(f"🚀 [后台任务启动] 任务ID [{task_id}] 正在调度: {file_path.name}")
 
@@ -53,18 +87,32 @@ def _background_ingest_worker(task_id: str, file_path: Path):
         if doc:
             inserted = rag_pipeline.index_documents([doc])
             # 标记成功并记录切片产出
+            message = f"《{file_path.name}》已成功持久化 {inserted} 个切片至向量库！"
+            task_details: Dict[str, Any] = {"inserted_chunks": inserted}
+
+            # 解析不完整的文档 (如混合型 PDF 的扫描页) 必须在任务状态中显式告知，不得静默标记为完整成功
+            failed_pages = doc.metadata.get("failed_pages") or []
+            if doc.metadata.get("parse_complete") is False:
+                message += (
+                    f" 注意：该文档解析不完整，第 {_format_page_list(failed_pages)} 页未能提取文本，"
+                    f"其内容未进入知识库。"
+                )
+                task_details["parse_complete"] = False
+                task_details["failed_pages"] = failed_pages
+
             TASK_STATUS[task_id].update({
                 "status": "success",
-                "message": f"《{file_path.name}》已成功持久化 {inserted} 个切片至向量库！",
-                "inserted_chunks": inserted
+                "message": message,
+                **task_details
             })
             logger.info(f"🎉 [后台任务完成] 任务ID [{task_id}] 《{file_path.name}》入库成功！")
         else:
+            failure_message = _resolve_failure_message(file_path, started_at)
             TASK_STATUS[task_id].update({
                 "status": "failed",
-                "message": f"文件未能成功产出标准化文档资产"
+                "message": failure_message
             })
-            logger.warning(f"⚠️ [后台任务] 任务ID [{task_id}] 《{file_path.name}》未能产出有效 IngestionDocument")
+            logger.warning(f"⚠️ [后台任务] 任务ID [{task_id}] 《{file_path.name}》未能产出有效 IngestionDocument: {failure_message}")
     except Exception as e:
         logger.error(f"❌ [后台任务异常] 任务ID [{task_id}] 《{file_path.name}》处理失败: {e}", exc_info=True)
         TASK_STATUS[task_id].update({

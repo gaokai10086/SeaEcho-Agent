@@ -13,6 +13,7 @@
 
 import uuid
 import json
+import os
 import re
 import base64
 from pathlib import Path
@@ -40,7 +41,8 @@ st.title("🎙️ SeaEcho 智能知识库助理")
 st.caption("基于 LangGraph + Qdrant + 大模型构建的实时流式多模态智能体对话平台 📚🖼️")
 
 # 统一对齐后端 /api/v1 标准网关
-API_BASE = "http://localhost:8000/api/v1"
+BACKEND_PORT = int(os.getenv("SEA_ECHO_BACKEND_PORT", "8000"))
+API_BASE = f"http://localhost:{BACKEND_PORT}/api/v1"
 
 # 动态解析媒体与归档目录
 STATIC_IMAGES_ROOT = Path(LOCAL_CORPUS_MD) / "images"

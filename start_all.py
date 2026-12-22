@@ -24,6 +24,10 @@ from urllib.parse import urlparse
 from app.core.config import QDRANT_URL
 
 PROJECT_ROOT = Path(__file__).resolve().parent
+BACKEND_PORT = int(os.getenv("SEA_ECHO_BACKEND_PORT", "8000"))
+FRONTEND_PORT = int(os.getenv("SEA_ECHO_FRONTEND_PORT", "8501"))
+if not all(1 <= port <= 65535 for port in (BACKEND_PORT, FRONTEND_PORT)) or BACKEND_PORT == FRONTEND_PORT:
+    raise ValueError("SeaEcho-Agent 的前后端端口必须有效且不同")
 PYTHON_EXE = sys.executable  # 获取当前虚拟环境的 Python 解释器绝对路径
 QDRANT_CONTAINER_NAME = os.getenv("QDRANT_CONTAINER_NAME", "seaecho-qdrant")
 QDRANT_IMAGE = os.getenv("QDRANT_IMAGE", "docker.io/qdrant/qdrant:latest")
@@ -38,8 +42,8 @@ class ServiceManager:
 
     def clean_existing_ports(self):
         """启动前自动强杀占用 8000 和 8501 端口的历史残留孤儿进程 🧹"""
-        print("🧹 [0/3] 正在检查并清理历史残留端口 (8000, 8501)...")
-        for port in [8000, 8501]:
+        print(f"🧹 [0/3] 正在检查并清理历史残留端口 ({BACKEND_PORT}, {FRONTEND_PORT})...")
+        for port in [BACKEND_PORT, FRONTEND_PORT]:
             # 兼容 Unix/macOS 系统，安全静默清理
             subprocess.run(
                 f"lsof -ti:{port} | xargs kill -9 2>/dev/null || true",
@@ -71,6 +75,15 @@ class ServiceManager:
         """启动 Podman machine 与 Qdrant 容器，并等待 6333 端口可用。"""
         if not self._is_local_qdrant():
             return True
+
+        # A shared Qdrant can already be ready while Podman control is unavailable.
+        try:
+            ready = requests.get(QDRANT_URL.rstrip("/") + "/readyz", timeout=1.5)
+            if ready.status_code == 200:
+                print("✅ 已连接现有 Qdrant 服务。")
+                return True
+        except requests.RequestException:
+            pass
 
         print("🗄️ [0/3] 正在检查并启动 Podman/Qdrant 服务...")
         try:
@@ -120,7 +133,7 @@ class ServiceManager:
 
     def start_backend(self):
         """启动 FastAPI 后端进程 (显式单进程，不带 --reload，杜绝双份日志)"""
-        print("⚙️ [1/3] 正在启动 FastAPI 后端服务 (端口: 8000, 单进程纯净启动)...")
+        print(f"⚙️ [1/3] 正在启动 FastAPI 后端服务 (端口: {BACKEND_PORT}, 单进程纯净启动)...")
         self.backend_proc = subprocess.Popen(
             [
                 PYTHON_EXE,
@@ -130,7 +143,7 @@ class ServiceManager:
                 "--host",
                 "0.0.0.0",
                 "--port",
-                "8000",
+                str(BACKEND_PORT),
             ],
             cwd=str(PROJECT_ROOT),
         )
@@ -146,7 +159,7 @@ class ServiceManager:
                 print(f"❌ 后端进程已提前退出 (退出码: {code})，请查看上方后端日志。")
                 return False
             try:
-                res = requests.get("http://localhost:8000/health", timeout=1.5)
+                res = requests.get(f"http://127.0.0.1:{BACKEND_PORT}/health", timeout=1.5)
                 if res.status_code == 200:
                     cost = round(time.time() - start_time, 1)
                     print(f"✅ 后端服务已就绪！(探测耗时: {cost} 秒)")
@@ -159,7 +172,7 @@ class ServiceManager:
 
     def start_frontend(self):
         """启动 Streamlit 前端 Web 界面进程"""
-        print("🎨 [3/3] 正在启动 Streamlit 前端 Web 界面 (端口: 8501)...")
+        print(f"🎨 [3/3] 正在启动 Streamlit 前端 Web 界面 (端口: {FRONTEND_PORT})...")
         # 兼容 web_ui.py 位于根目录或 app/ 目录
         web_ui_path = PROJECT_ROOT / "web_ui.py"
         if not web_ui_path.exists():
@@ -173,7 +186,7 @@ class ServiceManager:
                 "run",
                 str(web_ui_path),
                 "--server.port",
-                "8501",
+                str(FRONTEND_PORT),
                 "--server.address",
                 "127.0.0.1",
                 "--server.headless",
@@ -197,7 +210,7 @@ class ServiceManager:
                 print(f"❌ Streamlit 进程已提前退出 (退出码: {code})，请检查上方前端日志。")
                 return False
             try:
-                response = requests.get("http://127.0.0.1:8501/_stcore/health", timeout=1.5)
+                response = requests.get(f"http://127.0.0.1:{FRONTEND_PORT}/_stcore/health", timeout=1.5)
                 if response.status_code == 200:
                     print("✅ 前端服务已就绪！")
                     return True
@@ -253,8 +266,8 @@ class ServiceManager:
                     return
                 print("\n" + "=" * 62)
                 print("🎉 SeaEcho-Agent 全栈智能体系统已完整就绪！")
-                print("🌐 前端交互界面: http://localhost:8501")
-                print("📖 后端接口文档: http://localhost:8000/docs")
+                print(f"🌐 前端交互界面: http://localhost:{FRONTEND_PORT}")
+                print(f"📖 后端接口文档: http://localhost:{BACKEND_PORT}/docs")
                 print("💡 按下 Ctrl+C 可一键自动关闭全部前后端服务。")
                 print("=" * 62 + "\n")
 

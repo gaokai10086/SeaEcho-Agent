@@ -10,13 +10,14 @@
 ================================================================================
 """
 
-from typing import List, AsyncGenerator
+from typing import List, AsyncGenerator, Dict, Any
 from langchain_core.documents import Document
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.runnables import RunnablePassthrough, RunnableParallel
 
 from app.core.config import QDRANT_PODCAST_COLLECTION, RAG_TOP_K
+from app.core.constants import AssetType
 from app.core.llm import get_llm
 from app.core.logger import logger
 from app.rag.vector_store import VectorStoreManager
@@ -61,7 +62,8 @@ class PodcastRAGService:
                 "【双轨回答策略（严格遵循）】:\n"
                 "1. 🌲 知识库已收录/检索命中时（溯源模式）：\n"
                 "   - 核心事实以【参考资料】为基石，结合你的宏观通识进行有深度的融合与扩充。\n"
-                "   - 涉及播客具体观点时，务必在对应陈述后自然附带 `[mm:ss]`（如 [08:25]）的时间戳；涉及书籍时标明篇目段落。\n\n"
+                "   - 涉及播客具体观点时，务必在对应陈述后自然附带 `[mm:ss]`（如 [08:25]）的时间戳；涉及书籍时标明篇目段落。\n"
+                "   - 涉及 PDF 文档时，务必在对应陈述后标注参考片段中给出的页码（如 `[第12页]`、`[第12-13页]`），严禁使用参考片段页码信息之外的页码。\n\n"
 
                 "2. 💡 知识库未收录/检索未命中时（通识兜底模式）：\n"
                 "   - 当【参考资料】为空、显示未检索到或与问题无直接关联时，绝对严禁生硬拒绝用户，严禁反复复读'未检索到内容'！\n"
@@ -107,8 +109,32 @@ class PodcastRAGService:
         logger.info("🚀 LCEL 多模态流式 RAG 服务 (PodcastRAGService) 构建完毕！")
 
     @staticmethod
+    def _format_pdf_location(metadata: Dict[str, Any]) -> str:
+        """
+        PDF 切片页码定位信息 📄
+        页码取自解析阶段写入向量库的真实元数据 (page_start / page_end)，而非模型推测
+        """
+        parts: List[str] = []
+        page_start = metadata.get("page_start")
+        page_end = metadata.get("page_end")
+        if page_start is not None and page_end is not None:
+            page_label = f"第 {page_start} 页" if page_start == page_end else f"第 {page_start}-{page_end} 页"
+            parts.append(f"📄 页码: {page_label}")
+        else:
+            parts.append("📄 页码: 未知")
+
+        page_count = metadata.get("page_count")
+        if page_count:
+            parts.append(f"全文档共 {page_count} 页")
+        if metadata.get("is_parent"):
+            parts.append("文档级开篇片段")
+        if metadata.get("parse_complete") is False:
+            parts.append("注意: 该文档解析不完整，部分页面未能提取文本")
+        return " | ".join(parts)
+
+    @staticmethod
     def _format_docs(docs: List[Document]) -> str:
-        """格式化召回的切片文档（多模态兼容版：同时支持播客、电子书段落与图片提取） 🧩🖼️"""
+        """格式化召回的切片文档（多模态兼容版：同时支持播客、电子书段落、PDF 页码与图片提取） 🧩🖼️"""
         if not docs:
             return "（未检索到高度相关的参考切片）"
 
@@ -125,6 +151,8 @@ class PodcastRAGService:
             elif asset_type == "book":
                 paragraph_idx = doc.metadata.get("paragraph_idx", "0")
                 location_info = f"📖 段落标记: #{paragraph_idx}"
+            elif asset_type == AssetType.PAPER.value:
+                location_info = PodcastRAGService._format_pdf_location(doc.metadata)
             else:
                 location_info = "📍 默认片段"
 

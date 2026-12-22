@@ -62,7 +62,13 @@ def test_ingestion_pipeline_batch():
         logger.info(f"💡 若需强制重跑测试，请先清理总账本中的记录或物理产物。")
         return
 
-    for idx, doc in enumerate(documents, start=1):
+    # 输入池可能同时混存 PDF 等其他格式 (由各自插件分发)，本用例只核验 EPUB 文档契约
+    epub_documents = [doc for doc in documents if doc.source_type == "epub"]
+    other_formats = sorted({doc.source_type for doc in documents if doc.source_type != "epub"})
+    if other_formats:
+        logger.info(f"ℹ️ 输入池中同时摄入了其他格式文档 (由对应插件处理，不在本用例核验范围): {other_formats}")
+
+    for idx, doc in enumerate(epub_documents, start=1):
         logger.info(f"\n--- 📄 正在核验第 {idx} 份文档契约 ---")
         logger.info(f"   • source_id   : {doc.source_id}")
         logger.info(f"   • source_type : {doc.source_type}")

@@ -8,11 +8,13 @@
     3. 时序音频解耦 (_split_podcast_stream)：精准分离正文与时间轴，提取绝对秒数注入 Payload ⏱️
     4. 空间图文分层 (_split_spatial_document)：支持导读+正文递归切块，强对齐 List[MediaAsset] 多模态图版 🖼️
     5. 磁盘备选兼容 (Offline Batch)：保留 parse_markdown_file 接口，无缝兼容冷启动语料增量扫描 📂
+    6. PDF 页码溯源 (_split_pdf_document)：解析页码标记，为父块与子块回推真实 page_start / page_end 🔖
 ================================================================================
 """
 
 import re
 import uuid
+import bisect
 from pathlib import Path
 from typing import List, Tuple, Generator, Optional, Dict, Any
 
@@ -24,6 +26,7 @@ from app.core.constants import AssetType
 from app.core.logger import logger
 from app.rag.doc_tracker import CorpusDocTracker
 from app.ingestion.base import IngestionDocument
+from app.ingestion.pdf.markers import PAGE_MARKER_PATTERN
 
 
 class HierarchicalDocSplitter:
@@ -278,6 +281,146 @@ class HierarchicalDocSplitter:
         return parent_doc, child_docs
 
     # =========================================================================
+    # 🎯 策略子算法 3：PDF 页码溯源切分算法 (PDF / 研报) 📄🔖
+    # =========================================================================
+    # 父级 PDF 切片用于向量化的开篇摘要长度上限 (与图文父切片的 1500 字符视界保持一致)
+    PDF_PARENT_EXCERPT_CHARS = 1500
+
+    @staticmethod
+    def _parse_page_markers(raw_text: str) -> List[Tuple[int, str]]:
+        """
+        解析 PDF Markdown 语料中的 <!-- page: N --> 页码标记 🔖
+        :return: [(物理页码, 该页正文)]，按出现顺序排列；不含标记的文本返回空列表
+        """
+        matches = list(PAGE_MARKER_PATTERN.finditer(raw_text))
+        pages: List[Tuple[int, str]] = []
+        for idx, match in enumerate(matches):
+            segment_start = match.end()
+            segment_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(raw_text)
+            pages.append((int(match.group(1)), raw_text[segment_start:segment_end].strip()))
+        return pages
+
+    def _split_pdf_document(
+        self,
+        doc: IngestionDocument,
+        parent_id: str,
+        asset_type: AssetType
+    ) -> Tuple[Document, List[Document]]:
+        """
+        PDF 页码溯源切分核心逻辑 📄🔖
+            1. 解析 raw_text 中的页码标记，建立“字符偏移 ➔ 物理页码”映射表
+            2. 页面正文拼接后复用统一的递归字符切片算法 (与图文文档一致的切块粒度与重叠策略)
+            3. 依据每个子切片在全文中的字符区间，回推出真实的 page_start / page_end (天然支持跨页)
+            4. 页码标记本身不进入任何切片正文，避免无意义字符污染 Embedding 内容
+
+        在线路径 (IngestionDocument.raw_text) 与离线路径 (读取 pdf_*.md 文件) 消费的是同一份
+        带页码标记的 Markdown 文本，因此两条路径产出的页码元数据完全一致。
+        """
+        pages = self._parse_page_markers(doc.raw_text)
+
+        # 1. 拼接有效页面正文，并记录每页正文在全文中的起始字符偏移
+        segments: List[str] = []
+        segment_offsets: List[int] = []
+        segment_pages: List[int] = []
+        cursor = 0
+        for page_number, text in pages:
+            if not text:
+                continue  # 空白页 / 未解析页不产生正文，但其页码标记仍保持物理页序
+            segments.append(text)
+            segment_offsets.append(cursor)
+            segment_pages.append(page_number)
+            cursor += len(text) + 2  # 页面之间以 "\n\n" 分隔
+
+        full_text = "\n\n".join(segments)
+        # 文档级页数优先取解析器元数据；离线扫描磁盘语料 (仅凭页码标记) 时回退为最大物理页码
+        page_count = doc.metadata.get("page_count") or max(
+            (page_number for page_number, _ in pages), default=None
+        )
+        parse_complete = doc.metadata.get("parse_complete")
+
+        def page_at(offset: int) -> Optional[int]:
+            """返回全文中指定字符偏移所属的物理页码"""
+            pos = bisect.bisect_right(segment_offsets, offset) - 1
+            return segment_pages[pos] if pos >= 0 else None
+
+        # 2. 构建文档级父切片：以文档开篇内容作为宏观摘要代理 (不调用 LLM 生成或改写)
+        parent_excerpt = full_text[:self.PDF_PARENT_EXCERPT_CHARS].rstrip()
+        parent_content = f"# {doc.title}\n\n{parent_excerpt}".strip()
+        parent_page_start = page_at(0) if parent_excerpt else None
+        parent_page_end = page_at(len(parent_excerpt) - 1) if parent_excerpt else None
+
+        parent_doc = Document(
+            page_content=parent_content,
+            metadata={
+                "doc_id": parent_id,
+                "parent_id": "root",
+                "asset_title": doc.title,
+                "asset_type": asset_type.value,
+                "source": doc.source_id,
+                "layer": "parent_guide",
+                "is_parent": True,
+                "page_start": parent_page_start,
+                "page_end": parent_page_end,
+                "page_count": page_count,
+                **doc.metadata
+            }
+        )
+
+        # 3. 对页面正文执行递归字符切片 (500字 + 50重叠)，并回推每个切片的页码区间
+        raw_chunks = self.text_splitter.split_text(full_text)
+        child_docs: List[Document] = []
+        search_from = 0
+
+        for idx, chunk_text in enumerate(raw_chunks):
+            clean_chunk = chunk_text.strip()
+            if not clean_chunk:
+                continue
+
+            # 切片文本是全文的连续子串：按顺序定位其字符区间 (重叠切片的起点单调不减)
+            start_pos = full_text.find(chunk_text, search_from)
+            if start_pos < 0:
+                start_pos = full_text.find(clean_chunk, search_from)
+            if start_pos < 0:
+                page_start = page_end = None
+                logger.warning(f"⚠️ [PDF 切片] 无法在全文中定位切片 #{idx} 的字符区间，页码标记为未知: {doc.source_id}")
+            else:
+                end_pos = start_pos + len(chunk_text)
+                page_start = page_at(start_pos)
+                page_end = page_at(max(start_pos, end_pos - 1))
+                search_from = start_pos + 1
+
+            child_docs.append(
+                Document(
+                    page_content=clean_chunk,
+                    metadata={
+                        "chunk_id": f"{parent_id}_chunk_{idx}",
+                        "parent_id": parent_id,
+                        "asset_title": doc.title,
+                        "asset_type": asset_type.value,
+                        "source": doc.source_id,
+                        "layer": "child_detail",
+                        "chunk_index": idx,
+                        "total_chunks": len(raw_chunks),
+                        "paragraph_idx": idx,
+                        "image_paths": [],
+                        "attached_media": [],
+                        "page_start": page_start,
+                        "page_end": page_end,
+                        # 文档级溯源信息：子块被单独召回时也能告知总页数与解析完整性
+                        "page_count": page_count,
+                        "parse_complete": parse_complete,
+                        "is_parent": False
+                    }
+                )
+            )
+
+        logger.info(
+            f"📄 [PDF 切分] 《{doc.title}》有效页 {len(segments)}/{page_count or '?'} 页 ➔ "
+            f"父切片 1 个 (页码 {parent_page_start}-{parent_page_end}) + 子切片 {len(child_docs)} 个"
+        )
+        return parent_doc, child_docs
+
+    # =========================================================================
     # 🎯 主通道：纯内存直通切分调度中枢 (Online Stream) 🚀
     # =========================================================================
     def split_ingestion_document(
@@ -302,6 +445,9 @@ class HierarchicalDocSplitter:
         # 3. 策略派发：按模态类型路由至专职私有算法
         if asset_type == AssetType.PODCAST:
             return self._split_podcast_stream(doc, parent_id)
+        elif asset_type == AssetType.PAPER and PAGE_MARKER_PATTERN.search(doc.raw_text):
+            # PDF 文档且语料中带有页码标记：启用页码溯源切分 (无标记的历史 PDF 语料沿用图文算法)
+            return self._split_pdf_document(doc, parent_id, asset_type)
         else:
             return self._split_spatial_document(doc, parent_id, asset_type)
 
